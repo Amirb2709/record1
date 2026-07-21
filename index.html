@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>מכשיר הקלטה דיגיטלי</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0f4f8;
+        }
+        
+        /* Custom scrollbar for the recordings list */
+        .recordings-list::-webkit-scrollbar {
+            width: 6px;
+        }
+        .recordings-list::-webkit-scrollbar-track {
+            background: #f1f1f1; 
+            border-radius: 4px;
+        }
+        .recordings-list::-webkit-scrollbar-thumb {
+            background: #cbd5e1; 
+            border-radius: 4px;
+        }
+        .recordings-list::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8; 
+        }
+
+        /* Pulse animation for recording state */
+        @keyframes pulse-red {
+            0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+            50% { transform: scale(1.05); box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+            100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+        }
+        .recording-pulse {
+            animation: pulse-red 1.5s infinite;
+        }
+        
+        /* Audio visualizer styling */
+        #visualizer {
+            width: 100%;
+            height: 60px;
+            background-color: #1e293b;
+            border-radius: 0.5rem;
+            margin-top: 1rem;
+            display: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4 text-slate-800">
+
+    <div class="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden flex flex-col h-[600px] max-h-[90vh]">
+        
+        <!-- Header -->
+        <div class="bg-slate-800 text-white p-4 text-center">
+            <h1 class="text-2xl font-bold flex items-center justify-center gap-2">
+                <i class="fas fa-microphone-alt text-blue-400"></i>
+                הקלטה דיגיטלית
+            </h1>
+        </div>
+
+        <!-- Recording Controls Area -->
+        <div class="p-6 flex flex-col items-center border-b border-slate-100 bg-slate-50">
+            
+            <div id="statusText" class="text-sm text-slate-500 mb-4 font-medium h-5">מוכן להקלטה</div>
+            <div id="timerDisplay" class="text-4xl font-mono font-bold text-slate-700 mb-6">00:00</div>
+
+            <!-- Controls -->
+            <div class="flex items-center justify-center gap-6">
+                <!-- Pause/Resume Button -->
+                <button id="pauseBtn" class="w-12 h-12 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center hover:bg-slate-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed" disabled title="השהה">
+                    <i class="fas fa-pause text-xl"></i>
+                </button>
+
+                <!-- Record/Stop Button -->
+                <button id="recordBtn" class="w-20 h-20 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600 transition-all shadow-lg shadow-red-500/30" title="התחל הקלטה">
+                    <i id="recordIcon" class="fas fa-microphone text-3xl"></i>
+                </button>
+            </div>
+
+            <!-- Visualizer canvas -->
+            <canvas id="visualizer"></canvas>
+            
+            <div id="permissionError" class="text-red-500 text-sm mt-4 text-center hidden">
+                <i class="fas fa-exclamation-triangle"></i> לא ניתן לגשת למיקרופון. אנא בדוק הרשאות.
+            </div>
+        </div>
+
+        <!-- Recordings List Area -->
+        <div class="flex-1 p-4 overflow-hidden flex flex-col">
+            <div class="flex justify-between items-center mb-3 px-2">
+                <h2 class="font-bold text-slate-700">הקלטות שמורות</h2>
+                <span id="recordingsCount" class="text-xs bg-slate-200 text-slate-600 px-2 py-1 rounded-full">0</span>
+            </div>
+            
+            <div id="recordingsList" class="recordings-list flex-1 overflow-y-auto pr-1 pb-4 space-y-3">
+                <!-- Recordings will be injected here -->
+                <div id="emptyState" class="text-center text-slate-400 mt-10 flex flex-col items-center">
+                    <i class="fas fa-inbox text-4xl mb-2 opacity-50"></i>
+                    <p>אין הקלטות עדיין</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Custom Modal for Notifications (replacing alert) -->
+    <div id="customModal" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 hidden opacity-0 transition-opacity duration-300">
+        <div class="bg-white rounded-lg p-6 max-w-sm w-full mx-4 shadow-2xl transform scale-95 transition-transform duration-300" id="modalContent">
+            <h3 id="modalTitle" class="text-lg font-bold mb-2 text-slate-800">הודעה</h3>
+            <p id="modalMessage" class="text-slate-600 mb-6">תוכן ההודעה</p>
+            <div class="flex justify-end gap-2">
+                <button id="modalCancelBtn" class="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg hidden">ביטול</button>
+                <button id="modalOkBtn" class="px-4 py-2 bg-blue-500 text-white hover:bg-blue-600 rounded-lg">אישור</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        //        // --- State Variables ---
+        let mediaRecorder;
+        let audioChunks = [];
+        let isRecording = false;
+        let isPaused = false;
+        let startTime;
+        let pausedTime = 0;
+        let timerInterval;
+        let stream;
+        
+        // Visualizer variables
+        let audioContext;
+        let analyser;
+        let source;
+        let animationId;
+
+        // DB variables
+        let db;
+        const DB_NAME = 'VoiceRecorderDB';
+        const STORE_NAME = 'recordings';
+
+        // --- DOM Elements ---
+        const recordBtn = document.getElementById('recordBtn');
+        const recordIcon = document.getElementById('recordIcon');
+        const pauseBtn = document.getElementById('pauseBtn');
+        const statusText = document.getElementById('statusText');
+        const timerDisplay = document.getElementById('timerDisplay');
+        const recordingsList = document.getElementById('recordingsList');
+        const emptyState = document.getElementById('emptyState');
+        const recordingsCount = document.getElementById('recordingsCount');
+        const permissionError = document.getElementById('permissionError');
+        const visualizer = document.getElementById('visualizer');
+        const canvasCtx = visualizer.getContext('2d');
+
+        // Modal Elements
+        const modal = document.getElementById('customModal');
+        const modalContentBox = document.getElementById('modalContent');
+        const modalTitle = document.getElementById('modalTitle');
+        const modalMessage = document.getElementById('modalMessage');
+        const modalOkBtn = document.getElementById('modalOkBtn');
+        const modalCancelBtn = document.getElementById('modalCancelBtn');
+        let modalConfirmCallback = null;
+
+        function initDB() {
+            const request = indexedDB.open(DB_NAME, 1);
+
+            request.onerror = (event) => {
+                console.error("Database error: ", event.target.errorCode);
+                showModal("שגיאה", "לא ניתן היה לגשת למסד הנתונים המקומי לשמירת הקלטות.");
+            };
+
+            request.onsuccess = (event) => {
+                db = event.target.result;
+                loadRecordings();
+            };
+
+            request.onupgradeneeded = (event) => {
+                db = event.target.result;
+                const objectStore = db.createObjectStore(STORE_NAME, { keyPath: "id", autoIncrement:true });
+                objectStore.createIndex("timestamp", "timestamp", { unique: false });
+            };
+        }
+
+        function formatTime(ms) {
+            const totalSeconds = Math.floor(ms / 1000);
+            const minutes = Math.floor(totalSeconds / 60);
+            const seconds = totalSeconds % 60;
+            return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+        }
+
+        function updateTimer() {
+            if (isRecording && !isPaused) {
+                const currentTime = Date.now();
+                const elapsedTime = (currentTime - startTime) + pausedTime;
+                timerDisplay.textContent = formatTime(elapsedTime);
+            }
+        }
+
+        function showModal(title, message, isConfirm = false, confirmCallback = null) {
+            modalTitle.textContent = title;
+            modalMessage.textContent = message;
+            
+            if (isConfirm) {
+                modalCancelBtn.classList.remove('hidden');
+                modalConfirmCallback = confirmCallback;
+            } else {
+                modalCancelBtn.classList.add('hidden');
+                modalConfirmCallback = null;
+            }
+
+            modal.classList.remove('hidden');
+            setTimeout(() => {
+                modal.classList.remove('opacity-0');
+                modalContentBox.classList.remove('scale-95');
+            }, 10);
+        }
+
+        function closeModal() {
+            modal.classList.add('opacity-0');
+            modalContentBox.classList.add('scale-95');
+            setTimeout(() => {
+                modal.classList.add('hidden');
+            }, 300);
+        }
+
+        modalOkBtn.addEventListener('click', () => {
+            if (modalConfirmCallback) modalConfirmCallback();
+            closeModal();
+        });
+
+        modalCancelBtn.addEventListener('click', () => {
+            closeModal();
+        });
+
+
+        function setupVisualizer() {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (!analyser) {
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 256;
+            }
+            if (stream && !source) {
+                source = audioContext.createMediaStreamSource(stream);
+                source.connect(analyser);
+            }
+        }
+
+        function drawVisualizer() {
+            if (!isRecording || isPaused) return;
+            
+            animationId = requestAnimationFrame(drawVisualizer);
+            
+            const bufferLength = analyser.frequencyBinCount;
+            const dataArray = new Uint8Array(bufferLength);
+            analyser.getByteFrequencyData(dataArray);
+
+            visualizer.width = visualizer.clientWidth;
+            visualizer.height = visualizer.clientHeight;
+            
+            canvasCtx.fillStyle = '#1e293b'; 
+            canvasCtx.fillRect(0, 0, visualizer.width, visualizer.height);
+
+            const barWidth = (visualizer.width / bufferLength) * 2.5;
+            let barHeight;
+            let x = 0;
+
+            for (let i = 0; i < bufferLength; i++) {
+                barHeight = dataArray[i] / 2;
+                
+                const r = barHeight + (25 * (i / bufferLength));
+                const g = 100 * (i / bufferLength);
+                const b = 250;
+
+                canvasCtx.fillStyle = `rgb(${r},${g},${b})`;
+                canvasCtx.fillRect(x, visualizer.height - barHeight, barWidth, barHeight);
+
+                x += barWidth + 1;
+            }
+        }
+
+        function stopVisualizer() {
+            if (animationId) cancelAnimationFrame(animationId);
+            if (canvasCtx) {
+                canvasCtx.clearRect(0, 0, visualizer.width, visualizer.height);
+            }
+        }
+
+
+        async function toggleRecording() {
+            if (!isRecording) {
+                startRecording();
+            } else {
+                stopRecording();
+            }
+        }
+
+        async function startRecording() {
+            try {
+                permissionError.classList.add('hidden');
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                
+                mediaRecorder = new MediaRecorder(stream);
+                audioChunks = [];
+
+                mediaRecorder.ondataavailable = (event) => {
+                    if (event.data.size > 0) {
+                        audioChunks.push(event.data);
+                    }
+                };
+
+                mediaRecorder.onstop = saveRecording;
+
+                // UI Updates
+                mediaRecorder.start();
+                isRecording = true;
+                isPaused = false;
+                startTime = Date.now();
+                pausedTime = 0;
+                
+                timerInterval = setInterval(updateTimer, 100);
+                
+                recordBtn.classList.remove('bg-red-500', 'hover:bg-red-600');
+                recordBtn.classList.add('bg-slate-800', 'hover:bg-slate-700', 'recording-pulse');
+                recordIcon.classList.remove('fa-microphone');
+                recordIcon.classList.add('fa-stop');
+                
+                pauseBtn.disabled = false;
+                pauseBtn.innerHTML = '<i class="fas fa-pause text-xl"></i>';
+                pauseBtn.title = "השהה";
+                
+                statusText.textContent = "מקליט...";
+                statusText.classList.add('text-red-500');
+                statusText.classList.remove('text-slate-500');
+
+                visualizer.style.display = 'block';
+                setupVisualizer();
+                if (audioContext.state === 'suspended') {
+                    audioContext.resume();
+                }
+                drawVisualizer();
+
+            } catch (err) {
+                console.error("Error accessing microphone:", err);
+                permissionError.classList.remove('hidden');
+                showModal("שגיאת הרשאה", "לא ניתן לגשת למיקרופון. אנא ודא שנתת הרשאה לדפדפן להשתמש במיקרופון שלך.");
+            }
+        }
+
+        function stopRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+                stream.getTracks().forEach(track => track.stop()); 
+            }
+
+            isRecording = false;
+            clearInterval(timerInterval);
+            
+            recordBtn.classList.add('bg-red-500', 'hover:bg-red-600');
+            recordBtn.classList.remove('bg-slate-800', 'hover:bg-slate-700', 'recording-pulse');
+            recordIcon.classList.add('fa-microphone');
+            recordIcon.classList.remove('fa-stop');
+            
+            pauseBtn.disabled = true;
+            statusText.textContent = "שומר הקלטה...";
+            statusText.classList.remove('text-red-500', 'text-amber-500');
+            statusText.classList.add('text-slate-500');
+            
+            timerDisplay.textContent = "00:00";
+            
+            visualizer.style.display = 'none';
+            stopVisualizer();
+        }
+
+        function togglePause() {
+            if (!isRecording) return;
+
+            if (!isPaused) {
+                mediaRecorder.pause();
+                isPaused = true;
+                clearInterval(timerInterval);
+                pausedTime += Date.now() - startTime;
+                
+                pauseBtn.innerHTML = '<i class="fas fa-play text-xl"></i>';
+                pauseBtn.title = "המשך";
+                pauseBtn.classList.add('bg-amber-100', 'text-amber-600');
+                recordBtn.classList.remove('recording-pulse');
+                
+                statusText.textContent = "הקלטה מושהית";
+                statusText.classList.remove('text-red-500');
+                statusText.classList.add('text-amber-500');
+            } else {
+                mediaRecorder.resume();
+                isPaused = false;
+                startTime = Date.now();
+                timerInterval = setInterval(updateTimer, 100);
+                
+                pauseBtn.innerHTML = '<i class="fas fa-pause text-xl"></i>';
+                pauseBtn.title = "השהה";
+                pauseBtn.classList.remove('bg-amber-100', 'text-amber-600');
+                recordBtn.classList.add('recording-pulse');
+                
+                statusText.textContent = "מקליט...";
+                statusText.classList.remove('text-amber-500');
+                statusText.classList.add('text-red-500');
+                
+                drawVisualizer();
+            }
+        }
+
+
+        function saveRecording() {
+            const audioBlob = new Blob(audioChunks, { type: 'audio/webm' }); 
+            const duration = pausedTime + (Date.now() - startTime); 
+            
+            const newRecording = {
+                blob: audioBlob,
+                timestamp: Date.now(),
+                name: `הקלטה - ${new Date().toLocaleString('he-IL')}`,
+                duration: duration
+            };
+
+            const transaction = db.transaction([STORE_NAME], "readwrite");
+            const objectStore = transaction.objectStore(STORE_NAME);
+            const request = objectStore.add(newRecording);
+
+            request.onsuccess = () => {
+                statusText.textContent = "הקלטה נשמרה";
+                setTimeout(() => { statusText.textContent = "מוכן להקלטה"; }, 2000);
+                loadRecordings();
+            };
+
+            request.onerror = () => {
+                showModal("שגיאה", "אירעה שגיאה בשמירת ההקלטה.");
+                statusText.textContent = "שגיאה בשמירה";
+            };
+        }
+
+        function loadRecordings() {
+            const transaction = db.transaction([STORE_NAME], "readonly");
+            const objectStore = transaction.objectStore(STORE_NAME);
+            const index = objectStore.index("timestamp");
+            
+            const request = index.openCursor(null, "prev");
+            
+            recordingsList.innerHTML = '';
+            let count = 0;
+
+            request.onsuccess = (event) => {
+                const cursor = event.target.result;
+                if (cursor) {
+                    count++;
+                    renderRecordingItem(cursor.value, cursor.primaryKey);
+                    cursor.continue();
+                } else {
+                    recordingsCount.textContent = count;
+                    if (count === 0) {
+                        recordingsList.appendChild(emptyState);
+                        emptyState.style.display = 'flex';
+                    } else {
+                        emptyState.style.display = 'none';
+                    }
+                }
+            };
+        }
+
+        function deleteRecording(id) {
+            showModal("מחיקת הקלטה", "האם אתה בטוח שברצונך למחוק הקלטה זו?", true, () => {
+                const transaction = db.transaction([STORE_NAME], "readwrite");
+                const objectStore = transaction.objectStore(STORE_NAME);
+                const request = objectStore.delete(id);
+
+                request.onsuccess = () => {
+                    loadRecordings();
+                };
+                
+                request.onerror = () => {
+                     showModal("שגיאה", "לא ניתן למחוק את ההקלטה.");
+                }
+            });
+        }
+
+
+        function renderRecordingItem(recording, id) {
+            const audioUrl = URL.createObjectURL(recording.blob);
+            const dateStr = new Date(recording.timestamp).toLocaleString('he-IL', {
+                year: '2-digit', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit'
+            });
+
+            const item = document.createElement('div');
+            item.className = 'bg-white border border-slate-100 p-3 rounded-xl shadow-sm hover:shadow-md transition-shadow flex flex-col gap-2 relative group';
+            
+            item.innerHTML = `
+                <div class="flex justify-between items-center">
+                    <div class="flex-1 truncate pr-2 font-medium text-slate-800 text-sm" contenteditable="true" id="name-${id}" onblur="updateName(${id}, this.innerText)" title="לחץ כדי לשנות שם">
+                        ${recording.name}
+                    </div>
+                    <div class="text-xs text-slate-400 font-mono">${dateStr}</div>
+                </div>
+                
+                <div class="flex items-center gap-2 mt-1">
+                    <audio id="audio-${id}" src="${audioUrl}" class="hidden" onended="resetPlayButton(${id})" ontimeupdate="updateProgress(${id})"></audio>
+                    
+                    <button onclick="togglePlay(${id})" id="playBtn-${id}" class="w-8 h-8 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center hover:bg-blue-200 shrink-0 transition-colors">
+                        <i class="fas fa-play text-sm ml-1"></i>
+                    </button>
+                    
+                    <!-- Custom Audio Player Progress -->
+                    <div class="flex-1 h-2 bg-slate-200 rounded-full cursor-pointer relative" onclick="seekAudio(event, ${id})">
+                        <div id="progress-${id}" class="absolute right-0 top-0 h-full bg-blue-500 rounded-full w-0 transition-all duration-75"></div>
+                    </div>
+                    
+                    <div id="time-${id}" class="text-xs text-slate-500 font-mono w-10 text-center">00:00</div>
+                    
+                    <!-- Actions Menu -->
+                    <div class="flex gap-1 mr-2">
+                        <button onclick="shareRecording('${audioUrl}', 'name-${id}')" class="w-8 h-8 text-slate-400 hover:text-green-500 hover:bg-green-50 rounded-full transition-colors flex items-center justify-center" title="שתף/הורד">
+                            <i class="fas fa-share-alt"></i>
+                        </button>
+                        <button onclick="deleteRecording(${id})" class="w-8 h-8 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-colors flex items-center justify-center" title="מחק">
+                            <i class="fas fa-trash"></i>
+                        </button>
+                    </div>
+                </div>
+            `;
+            recordingsList.appendChild(item);
+
+            const audioEl = item.querySelector(`#audio-${id}`);
+            audioEl.addEventListener('loadedmetadata', () => {
+                 const timeDisplay = item.querySelector(`#time-${id}`);
+                 if(audioEl.duration && audioEl.duration !== Infinity) {
+                    timeDisplay.textContent = formatTime(audioEl.duration * 1000);
+                 } else {
+                     timeDisplay.textContent = "00:00";
+                 }
+            });
+        }
+
+        let currentPlayingAudio = null;
+        let currentPlayBtnId = null;
+
+        function togglePlay(id) {
+            const audio = document.getElementById(`audio-${id}`);
+            const btn = document.getElementById(`playBtn-${id}`);
+
+            if (audio.paused) {
+                // עצירת ההקלטה שמנגנת כרגע (אם יש)
+                if (currentPlayingAudio && currentPlayingAudio !== audio) {
+                    currentPlayingAudio.pause();
+                    currentPlayingAudio.currentTime = 0;
+                    const prevBtn = document.getElementById(currentPlayBtnId);
+                    if (prevBtn) prevBtn.innerHTML = '<i class="fas fa-play text-sm ml-1"></i>';
+                }
+                
+                audio.play();
+                btn.innerHTML = '<i class="fas fa-pause text-sm"></i>';
+                currentPlayingAudio = audio;
+                currentPlayBtnId = `playBtn-${id}`;
+            } else {
+                audio.pause();
+                btn.innerHTML = '<i class="fas fa-play text-sm ml-1"></i>';
+                currentPlayingAudio = null;
+                currentPlayBtnId = null;
+            }
+        }
+
+        function resetPlayButton(id) {
+            const btn = document.getElementById(`playBtn-${id}`);
+            if (btn) btn.innerHTML = '<i class="fas fa-play text-sm ml-1"></i>';
+            const progress = document.getElementById(`progress-${id}`);
+            if (progress) progress.style.width = '0%';
+            currentPlayingAudio = null;
+            currentPlayBtnId = null;
+        }
+
+        function updateProgress(id) {
+            const audio = document.getElementById(`audio-${id}`);
+            const progress = document.getElementById(`progress-${id}`);
+            const timeDisplay = document.getElementById(`time-${id}`);
+            
+            if (audio.duration && !isNaN(audio.duration)) {
+                const percent = (audio.currentTime / audio.duration) * 100;
+                progress.style.width = `${percent}%`;
+                timeDisplay.textContent = formatTime(audio.currentTime * 1000);
+            }
+        }
+
+        function seekAudio(event, id) {
+            const audio = document.getElementById(`audio-${id}`);
+            const progressBar = event.currentTarget;
+            const rect = progressBar.getBoundingClientRect();
+            
+            // חישוב התקדמות תומך בימין-לשמאל (RTL)
+            const clickX = event.clientX - rect.left;
+            let percent = clickX / rect.width;
+            
+            // מאחר וזה RTL, צד ימין הוא 0 אחוז
+            if (document.dir === 'rtl') {
+                percent = 1 - percent;
+            }
+            
+            if (audio.duration && !isNaN(audio.duration)) {
+                audio.currentTime = percent * audio.duration;
+            }
+        }
+
+        function shareRecording(url, nameId) {
+            const nameElement = document.getElementById(nameId);
+            const filename = nameElement ? nameElement.innerText.trim() : "הקלטה";
+            
+            fetch(url)
+                .then(response => response.blob())
+                .then(blob => {
+                    const file = new File([blob], filename + ".webm", { type: 'audio/webm' });
+                    
+                    if (navigator.share && navigator.canShare({ files: [file] })) {
+                        navigator.share({
+                            files: [file],
+                            title: filename,
+                            text: 'הקלטה קולית'
+                        }).catch(console.error);
+                    } else {
+                        // גיבוי להורדה רגילה אם שיתוף לא נתמך (למשל במחשב שולחני)
+                        const a = document.createElement('a');
+                        a.style.display = 'none';
+                        a.href = url;
+                        a.download = filename + ".webm";
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                    }
+                });
+        }
+
+        function updateName(id, newName) {
+            const cleanName = newName.trim() || "הקלטה ללא שם";
+            const transaction = db.transaction([STORE_NAME], "readwrite");
+            const objectStore = transaction.objectStore(STORE_NAME);
+            
+            const request = objectStore.get(id);
+            request.onsuccess = (event) => {
+                const data = event.target.result;
+                if (data) {
+                    data.name = cleanName;
+                    objectStore.put(data);
+                }
+            };
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            initDB();
+            
+            recordBtn.addEventListener('click', toggleRecording);
+            pauseBtn.addEventListener('click', togglePause);
+        });
+
+    </script>
+</body>
+</html>
